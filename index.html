@@ -322,7 +322,7 @@ footer span:first-child { color: white; font-weight: 750; }
           </p>
           <p class="privacy-note">
             <svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.7-2.9 8.1-7 10-4.1-1.9-7-5.3-7-10V6l7-3Z" /></svg>
-            Both Excel files stay on this computer. Closing the page clears the imported data.
+            Import both workbooks each time you open this page. Reloading or leaving the page clears the imported data and results.
           </p>
         </section>
 
@@ -1892,7 +1892,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     "Overall Uptime",
   ];
 
-  const state = {
+  const createPageState = () => ({
     caseLoaded: false,
     assetLoaded: false,
     caseFileName: "",
@@ -1913,10 +1913,48 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     regionField: REGION_COLUMNS[0] || C.FILTER_COLUMNS[0],
     regionPage: ALL_REGIONS,
     pageByTab: {},
-  };
+  });
+  let state = createPageState();
+  let importSession = Symbol();
 
   const $ = (selector) => document.querySelector(selector);
   const $$ = (selector) => [...document.querySelectorAll(selector)];
+
+  function resetImports() {
+    state = createPageState();
+    importSession = Symbol();
+    for (const [kind, title] of [
+      ["case", "Drop the repair case file here"],
+      ["asset", "Drop the complete Asset file here"],
+    ]) {
+      $(`#${kind}-file-input`).value = "";
+      $(`#${kind}-file-name`).textContent = "";
+      $(`#${kind}-file-size`).textContent = "";
+      setHidden($(`#${kind}-file-card`), true);
+      $(`#${kind}-drop-zone`).classList.remove("dragging");
+      $(`#${kind}-drop-title`).textContent = title;
+      $(`#${kind}-drop-subtitle`).textContent = "or click to choose an .xlsx/.xls file";
+    }
+    setHidden($("#workspace"), true);
+    $("#export-button").disabled = true;
+    $("#filter-controls").replaceChildren();
+    $$("#result-table thead, #result-table tbody").forEach((element) => element.replaceChildren());
+    $("#page-info").textContent = "";
+    $("#page-prev").onclick = null;
+    $("#page-next").onclick = null;
+    $("#date-note").textContent = "";
+    $$(".tab-button").forEach((button) => button.classList.toggle("active", button.dataset.tab === state.activeTab));
+    $("#group-by").value = state.groupBy;
+    $("#preset").value = "This Month";
+    initializeDates();
+    renderUploadMetrics();
+    renderKpis();
+    renderQualitySummary();
+    renderRegionModalityControls();
+    updateExportButton();
+    setStatus("", "");
+    setBusy(false);
+  }
 
   function setHidden(element, hidden) {
     element.classList.toggle("hidden", hidden);
@@ -2073,12 +2111,12 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   }
 
   function renderKpis() {
-    const summary = state.calculation.summary;
-    $("#kpi-assets").textContent = Number(summary["Asset Count"]).toLocaleString();
-    $("#kpi-theoretical").textContent = formatNumber(summary["Total Theoretical Hours"]);
-    $("#kpi-downtime").textContent = formatNumber(summary["Total Downtime Hours"]);
-    $("#kpi-down-downtime").textContent = formatNumber(summary["Down Downtime Hours"]);
-    $("#kpi-limited-downtime").textContent = formatNumber(summary["Limited Use Downtime Hours"]);
+    const summary = state.calculation?.summary ?? {};
+    $("#kpi-assets").textContent = Number(summary["Asset Count"] ?? 0).toLocaleString();
+    $("#kpi-theoretical").textContent = formatNumber(summary["Total Theoretical Hours"] ?? 0);
+    $("#kpi-downtime").textContent = formatNumber(summary["Total Downtime Hours"] ?? 0);
+    $("#kpi-down-downtime").textContent = formatNumber(summary["Down Downtime Hours"] ?? 0);
+    $("#kpi-limited-downtime").textContent = formatNumber(summary["Limited Use Downtime Hours"] ?? 0);
     $("#kpi-uptime").textContent = formatPercent(summary["Overall Uptime"]);
     $("#kpi-down-uptime").textContent = formatPercent(summary["Down Uptime"]);
     $("#kpi-limited-uptime").textContent = formatPercent(summary["Limited Use Uptime"]);
@@ -2359,12 +2397,14 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   }
 
   async function loadWorkbook(file, kind) {
+    const session = importSession;
     const isCase = kind === "case";
     const label = isCase ? "repair case" : "Asset master";
     setBusy(true, `Reading and validating the ${label} workbook locally…`);
     setStatus("", "");
     try {
       const buffer = await file.arrayBuffer();
+      if (importSession !== session) return;
       const workbook = XLSX.read(buffer, { type: "array", cellDates: true });
       if (!workbook.SheetNames.length) throw new Error("The workbook does not contain a worksheet.");
       let sheet = workbook.Sheets[workbook.SheetNames[0]];
@@ -2435,10 +2475,14 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       }
       refreshCombinedWorkspace();
     } catch (error) {
-      setStatus("error", `The ${label} workbook could not be loaded: ${error.message || error}`);
+      if (importSession === session) {
+        setStatus("error", `The ${label} workbook could not be loaded: ${error.message || error}`);
+      }
     } finally {
-      setBusy(false);
-      $(`#${kind}-file-input`).value = "";
+      if (importSession === session) {
+        setBusy(false);
+        $(`#${kind}-file-input`).value = "";
+      }
     }
   }
 
@@ -2670,7 +2714,6 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   }
 
   document.addEventListener("DOMContentLoaded", () => {
-    initializeDates();
     initializeEvents();
     C.FILTER_COLUMNS.forEach((column) => {
       const option = document.createElement("option");
@@ -2678,8 +2721,12 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       option.textContent = column;
       $("#group-by").append(option);
     });
-    renderRegionModalityControls();
-    updateExportButton();
+    resetImports();
+    // Browsers can preserve the whole page in memory when navigating away.
+    window.addEventListener("pagehide", resetImports);
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted) resetImports();
+    });
   });
 })();
 </script>
